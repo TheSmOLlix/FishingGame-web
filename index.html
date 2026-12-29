@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<title>Fishing Game</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="manifest" href="manifest.json">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d2b45; color: #fff;
+    font: 18px system-ui, sans-serif; overscroll-behavior: none; position: fixed; inset: 0;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  #game { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; }
+  #start { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 18px; text-align: center; padding: 24px; background: #0d2b45; }
+  #start img { width: 128px; border-radius: 28px; }
+  #start h1 { margin: 0; font-size: 30px; }
+  #bar { width: min(420px, 80vw); height: 12px; border-radius: 6px; background: #ffffff2e; overflow: hidden; }
+  #bar div { width: 0; height: 100%; background: #6fd08c; }
+  #text { max-width: 640px; line-height: 1.45; -webkit-user-select: text; user-select: text; white-space: pre-wrap; }
+  button { font: 700 24px system-ui, sans-serif; color: #0d2b45; background: #6fd08c; border: 0;
+    border-radius: 16px; padding: 16px 56px; }
+  [hidden] { display: none !important; }
+</style>
+<script type="importmap">{ "imports": { "wasi_snapshot_preview1": "./wasi.js" } }</script>
+</head>
+<body>
+<canvas id="game" tabindex="0"></canvas>
+<div id="start">
+  <img src="icon.png" alt="">
+  <h1>Fishing Game</h1>
+  <div id="bar"><div></div></div>
+  <div id="text">Wczytywanie…</div>
+  <button id="play" hidden>Graj</button>
+</div>
+<script type="module">
+const $ = id => document.getElementById(id);
+const say = text => { $("text").textContent = text; };
+
+// Also called by the game. What follows from the first failure tells nothing new.
+let hasFailed = false, playing = false;
+window.gameFailed = what => {
+  if (hasFailed) return;
+  hasFailed = true;
+  $("start").hidden = false;
+  $("bar").hidden = $("play").hidden = true;
+  say("Gra się zatrzymała. Zrób zrzut ekranu tego tekstu:\n\n" + what + "\n\n" + navigator.userAgent);
+};
+// The game survives most errors of the browser, but not one of its own program.
+const broken = error => {
+  if (!playing || error instanceof WebAssembly.RuntimeError || error instanceof RangeError) {
+    window.gameFailed(String(error?.stack ?? error).slice(0, 1500));
+  }
+};
+window.addEventListener("error", event => broken(event.error ?? event.message));
+window.addEventListener("unhandledrejection", event => broken(event.reason));
+
+// A page may make sounds only after it was touched, and should be silent in the background.
+const Context = window.AudioContext, contexts = [];
+if (Context) {
+  window.AudioContext = class extends Context {
+    constructor(...options) { super(...options); contexts.push(this); }
+  };
+}
+const wake = () => { for (const c of contexts) if (c.state !== "running" && !document.hidden) c.resume(); };
+for (const kind of ["touchend", "pointerup", "keydown"]) window.addEventListener(kind, wake, true);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) for (const c of contexts) c.suspend(); else wake();
+});
+for (const kind of ["contextmenu", "gesturestart", "dblclick"]) document.addEventListener(kind, event => event.preventDefault());
+
+async function fetched(file, size, progress) {
+  const answer = await fetch(file);
+  if (!answer.ok) throw new Error(file + ": " + answer.status);
+  const bytes = new Uint8Array(size), reader = answer.body.getReader();
+  let at = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes.set(value, at);
+    at += value.length;
+    progress(at);
+  }
+  if (at !== size) throw new Error(file + ": niepełny plik, odśwież stronę");
+  return bytes;
+}
+
+async function load() {
+  if (!navigator.gpu) {
+    throw new Error("Ta przeglądarka nie ma WebGPU. Na iPadzie potrzebny jest iPadOS 26 lub nowszy i Safari, " +
+      "a strona musi być otwarta przez https://.");
+  }
+  const files = {"game_bg.wasm": 16417892, "game.pak": 44341888}, total = 60759780, got = {};
+  const show = () => {
+    const sum = Object.values(got).reduce((a, b) => a + b, 0);
+    $("bar").firstElementChild.style.width = 100 * sum / total + "%";
+    say(`Wczytywanie… ${(sum / 1e6).toFixed(0)} z ${(total / 1e6).toFixed(0)} MB`);
+  };
+  const get = name => fetched(name + "?8141c4d93bee", files[name], at => { got[name] = at; show(); });
+  let [program, archive] = await Promise.all([get("game_bg.wasm"), get("game.pak")]);
+  const game = await import("./game.js?8141c4d93bee"), { bind } = await import("wasi_snapshot_preview1");
+  const wasm = await game.default({ module_or_path: program });
+  program = null;
+  bind(wasm.memory);
+  $("bar").hidden = true;
+  say("Najlepiej w poziomie. Dodaj stronę do ekranu początkowego, aby grać na całym ekranie.");
+  $("play").hidden = false;
+  $("play").onclick = async () => {
+    $("play").hidden = true;
+    say("Uruchamianie…");
+    // Lets the page show the text first.
+    await new Promise(done => setTimeout(done, 50));
+    const bytes = archive;
+    archive = null;
+    await game.play(bytes);
+    if (hasFailed) return;
+    playing = true;
+    $("start").hidden = true;
+    $("game").focus();
+  };
+}
+load().catch(error => window.gameFailed(error.message ?? String(error)));
+</script>
+</body>
+</html>
