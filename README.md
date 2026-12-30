@@ -3,6 +3,6 @@
 Gra wędkarska w przeglądarce (WebAssembly + WebGPU): https://thesmollix.github.io/FishingGame-web/
 
 iPad i iPhone potrzebują iPadOS/iOS 26 i Safari, komputer aktualnej przeglądarki z WebGPU.
-Na stronie działa gra solo, a zapisy trzyma przeglądarka.
+Zapisy trzyma przeglądarka. Logowanie i gra online łączą się z https://api.fishingame.cloud.
 
 Tu leży tylko gotowa strona. Pliki powstają automatycznie, więc nie zmieniaj ich ręcznie.

@@ -24,6 +24,12 @@
   #text { max-width: 640px; line-height: 1.45; -webkit-user-select: text; user-select: text; white-space: pre-wrap; }
   button { font: 700 24px system-ui, sans-serif; color: #0d2b45; background: #6fd08c; border: 0;
     border-radius: 16px; padding: 16px 56px; }
+  form { display: flex; flex-direction: column; gap: 12px; width: min(420px, 86vw); }
+  input { font: 18px system-ui, sans-serif; padding: 13px 16px; border: 0; border-radius: 12px; -webkit-user-select: text; user-select: text; }
+  form button { font-size: 19px; padding: 14px; }
+  button.other { background: #ffffff24; color: #fff; }
+  form div { display: flex; gap: 12px; } form div button { flex: 1; }
+  a { color: #8fd8ff; }
   [hidden] { display: none !important; }
 </style>
 <script type="importmap">{ "imports": { "wasi_snapshot_preview1": "./wasi.js" } }</script>
@@ -35,6 +41,17 @@
   <h1>Fishing Game</h1>
   <div id="bar"><div></div></div>
   <div id="text">Wczytywanie…</div>
+  <form id="login" hidden>
+    <input id="email" type="email" autocomplete="username" placeholder="E-mail" required>
+    <input id="password" type="password" autocomplete="current-password" placeholder="Hasło" required>
+    <button>Zaloguj</button>
+    <div><button type="button" class="other" id="discord">Discord</button><button type="button" class="other" id="google">Google</button></div>
+  </form>
+  <form id="unlock" hidden>
+    <input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Klucz do gry" required>
+    <button>Odblokuj grę</button>
+    <button type="button" class="other" id="logout">Wyloguj</button>
+  </form>
   <button id="play" hidden>Graj</button>
 </div>
 <script type="module">
@@ -89,20 +106,123 @@ async function fetched(file, size, progress) {
   return bytes;
 }
 
+// A locked game: its content is encrypted, and the server gives the key only to an account that
+// has bought it. See SERVER.md.
+const SERVER = "", BUILD = "cb1216205bbc", LOCKED = false;
+
+// The game keeps its login and the server's address here, so one login is enough for both.
+const NOTES = "AfterDayEngine/Fishing_Game/online/net.json", SESSION = "user://account_session.cfg";
+const notes = () => { try { return JSON.parse(localStorage.getItem(NOTES)) ?? {}; } catch { return {}; } };
+const token = () => { try { return JSON.parse(notes()[SESSION]).auth.token ?? ""; } catch { return ""; } };
+const keep = (token, user) => {
+  const all = notes();
+  if (SERVER) all.server = SERVER;
+  if (token !== undefined) all[SESSION] = JSON.stringify({ auth: { token, user_json: token ? JSON.stringify(user ?? {}) : "" } });
+  localStorage.setItem(NOTES, JSON.stringify(all));
+};
+
+async function ask(method, path, body) {
+  const headers = { Accept: "application/json" }, mine = token();
+  if (body) headers["Content-Type"] = "application/json";
+  if (mine) headers.Authorization = "Bearer " + mine;
+  let answer;
+  try {
+    answer = await fetch(SERVER + path, { method, headers, body: body && JSON.stringify(body) });
+  } catch {
+    return { ok: false, status: 0, data: { error: "Serwer nie odpowiada. Sprawdź internet i spróbuj ponownie." } };
+  }
+  const data = await answer.json().catch(() => ({}));
+  return { ok: answer.ok, status: answer.status, data };
+}
+
+// Shows one form until `act` succeeds with what was sent by it.
+function form(name, text, act) {
+  return new Promise(done => {
+    const box = $(name);
+    let busy = false;
+    const go = async kind => {
+      if (busy) return;
+      busy = true;
+      say("Chwila…");
+      const [result, error] = await act(kind).catch(error => [null, String(error.message ?? error)]);
+      busy = false;
+      if (!result) return say(error || text);
+      box.hidden = true;
+      done(result);
+    };
+    box.onsubmit = event => { event.preventDefault(); go("form"); };
+    for (const other of box.querySelectorAll("button[type=button]")) other.onclick = () => go(other.id);
+    box.hidden = false;
+    say(text);
+  });
+}
+
+const login = text => form("login", text, async kind => {
+  let answer;
+  if (kind === "form") {
+    answer = await ask("POST", "/api/auth/login", { email: $("email").value.trim(), password: $("password").value });
+  } else {
+    // As the game does it: the other page tells the server, and this one asks the server.
+    const state = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, "0")).join("");
+    const page = window.open(`${SERVER}/api/auth/${kind}?state=${state}`, "_blank");
+    if (!page) return [null, "Przeglądarka zablokowała okno logowania. Zezwól na wyskakujące okna."];
+    for (let i = 0; i < 100; i++) {
+      await new Promise(done => setTimeout(done, 1200));
+      answer = await ask("GET", "/api/auth/poll?state=" + state);
+      if (answer.ok && answer.data.status === "done") break;
+      if (answer.ok && answer.data.status === "error") return [null, answer.data.error];
+      answer = null;
+    }
+    if (!answer) return [null, "Minął czas logowania. Spróbuj ponownie."];
+  }
+  if (!answer.ok || !answer.data.token) return [null, answer.data.error || "Nie udało się zalogować."];
+  $("password").value = "";
+  keep(answer.data.token, answer.data.user);
+  return [true];
+});
+
+// The key of this version of the game, after a login and, the first time, the player's code.
+async function unlocked() {
+  let text = "Zaloguj się kontem z gry.";
+  for (;;) {
+    if (!token()) await login(text);
+    say("Sprawdzanie konta…");
+    let answer = await ask("POST", "/api/web/unlock", { build: BUILD });
+    if (answer.status === 403) {
+      const result = await form("unlock", "Wpisz klucz, który masz po zakupie. Wystarczy raz: zostanie na Twoim koncie.", async kind => {
+        if (kind === "logout") { keep(""); return ["logout"]; }
+        const answer = await ask("POST", "/api/web/unlock", { build: BUILD, code: $("code").value.trim() });
+        if (answer.status === 401) return [answer];
+        return answer.ok ? [answer] : [null, answer.data.error || "Ten klucz nie działa."];
+      });
+      $("code").value = "";
+      if (result === "logout") { text = "Zaloguj się kontem z gry."; continue; }
+      answer = result;
+    }
+    if (answer.status === 401) { keep(""); text = "Logowanie wygasło. Zaloguj się ponownie."; continue; }
+    if (!answer.ok || !answer.data.key) throw new Error(answer.data.error || "Serwer nie wydał klucza do tej wersji gry (" + answer.status + ").");
+    return answer.data.key;
+  }
+}
+
 async function load() {
   if (!navigator.gpu) {
     throw new Error("Ta przeglądarka nie ma WebGPU. Na iPadzie potrzebny jest iPadOS 26 lub nowszy i Safari, " +
       "a strona musi być otwarta przez https://.");
   }
-  const files = {"game_bg.wasm": 16417892, "game.pak": 44341888}, total = 60759780, got = {};
+  if (SERVER) keep();
+  $("bar").hidden = LOCKED;
+  let key = LOCKED ? await unlocked() : undefined;
+  $("bar").hidden = false;
+  const files = {"game_bg.wasm": 16455975, "game.pak": 44343488}, total = 60799463, got = {};
   const show = () => {
     const sum = Object.values(got).reduce((a, b) => a + b, 0);
     $("bar").firstElementChild.style.width = 100 * sum / total + "%";
     say(`Wczytywanie… ${(sum / 1e6).toFixed(0)} z ${(total / 1e6).toFixed(0)} MB`);
   };
-  const get = name => fetched(name + "?8141c4d93bee", files[name], at => { got[name] = at; show(); });
+  const get = name => fetched(name + "?cb1216205bbc", files[name], at => { got[name] = at; show(); });
   let [program, archive] = await Promise.all([get("game_bg.wasm"), get("game.pak")]);
-  const game = await import("./game.js?8141c4d93bee"), { bind } = await import("wasi_snapshot_preview1");
+  const game = await import("./game.js?cb1216205bbc"), { bind } = await import("wasi_snapshot_preview1");
   const wasm = await game.default({ module_or_path: program });
   program = null;
   bind(wasm.memory);
@@ -114,9 +234,9 @@ async function load() {
     say("Uruchamianie…");
     // Lets the page show the text first.
     await new Promise(done => setTimeout(done, 50));
-    const bytes = archive;
-    archive = null;
-    await game.play(bytes);
+    const bytes = archive, opens = key;
+    archive = key = null;
+    await game.play(bytes, opens);
     if (hasFailed) return;
     playing = true;
     $("start").hidden = true;
