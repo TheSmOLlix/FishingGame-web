@@ -108,7 +108,7 @@ async function fetched(file, size, progress) {
 
 // A locked game: its content is encrypted, and the server gives the key only to an account that
 // has bought it. See SERVER.md.
-const SERVER = "", BUILD = "6652521f3d79", LOCKED = false;
+const SERVER = "", BUILD = "8a98ea4aa0c2", LOCKED = false;
 
 // The game keeps its login and the server's address here, so one login is enough for both.
 const NOTES = "AfterDayEngine/Fishing_Game/online/net.json", SESSION = "user://account_session.cfg";
@@ -214,15 +214,15 @@ async function load() {
   $("bar").hidden = LOCKED;
   let key = LOCKED ? await unlocked() : undefined;
   $("bar").hidden = false;
-  const files = {"game_bg.wasm": 16490020, "game.pak": 44343552}, total = 60833572, got = {};
+  const files = {"game_bg.wasm": 16497138, "game.pak": 44343616}, total = 60840754, got = {};
   const show = () => {
     const sum = Object.values(got).reduce((a, b) => a + b, 0);
     $("bar").firstElementChild.style.width = 100 * sum / total + "%";
     say(`Wczytywanie… ${(sum / 1e6).toFixed(0)} z ${(total / 1e6).toFixed(0)} MB`);
   };
-  const get = name => fetched(name + "?6652521f3d79", files[name], at => { got[name] = at; show(); });
+  const get = name => fetched(name + "?8a98ea4aa0c2", files[name], at => { got[name] = at; show(); });
   let [program, archive] = await Promise.all([get("game_bg.wasm"), get("game.pak")]);
-  const game = await import("./game.js?6652521f3d79"), { bind } = await import("wasi_snapshot_preview1");
+  const game = await import("./game.js?8a98ea4aa0c2"), { bind } = await import("wasi_snapshot_preview1");
   const wasm = await game.default({ module_or_path: program });
   program = null;
   bind(wasm.memory);
